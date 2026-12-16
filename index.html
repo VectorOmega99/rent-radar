@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rent Radar: broker-free rental posts, cleaned up, for any Indian city</title>
+<meta name="description" content="Turns messy rental posts from Reddit, Facebook groups and WhatsApp into clean, de-duplicated listings with a map, area rent medians and a fair-price check. Demo with sample posts.">
+<link rel="stylesheet" href="labs.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+.layout{display:grid;grid-template-columns:280px minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
+@media(max-width:1100px){.layout{grid-template-columns:260px minmax(0,1fr)}.mapcol{grid-column:1 / -1;order:-1}}
+@media(max-width:720px){.layout{grid-template-columns:minmax(0,1fr)}}
+.filters .card{position:sticky;top:12px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:5px 11px;min-height:34px;cursor:pointer;font-size:14px}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.listing{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.listing.hl{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.listing .top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.listing .rent{font:700 21px/1.1 var(--serif)}
+.listing .meta{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.listing details{font-size:14px;color:var(--muted)}
+.listing details p{margin:6px 0 0;white-space:pre-wrap}
+#map{height:520px;border-radius:14px;border:1px solid var(--line);background:var(--soft)}
+@media(max-width:1100px){#map{height:320px}}
+.mapnote{font-size:13px;color:var(--muted);margin-top:6px}
+.star{border:none;background:none;font-size:22px;cursor:pointer;color:var(--muted);min-height:36px;min-width:36px}
+.star[aria-pressed=true]{color:var(--amber)}
+.cmp td{min-width:140px}
+</style>
+</head>
+<body>
+<header class="app"><div class="wrap">
+  <div class="brand"><b>Rent Radar</b><span>broker-free rental posts, cleaned up</span></div>
+  <div class="row">
+    <label class="small muted" for="city">City</label><select id="city" style="width:auto"></select>
+    <nav role="tablist">
+      <button class="tabbtn" role="tab" data-v="search" aria-selected="true">Search</button>
+      <button class="tabbtn" role="tab" data-v="areas" aria-selected="false">Area rents</button>
+      <button class="tabbtn" role="tab" data-v="short" aria-selected="false">Shortlist <span id="shortCount"></span></button>
+      <button class="tabbtn" role="tab" data-v="add" aria-selected="false">Add posts</button>
+    </nav>
+  </div>
+</div></header>
+
+<main class="wrap">
+<div class="note" id="sampleNote" style="margin-bottom:14px">These are <b>sample posts</b> generated for the demo, not real homes. Add real posts from Reddit, Facebook groups or WhatsApp on the <b>Add posts</b> tab, or run the Reddit fetcher in the repo.</div>
+
+<section id="v-search">
+  <div class="layout">
+    <aside class="filters"><div class="card">
+      <h3>Filters</h3>
+      <label class="f" for="maxRent">Max rent: <b id="maxRentOut"></b></label><input type="range" id="maxRent" min="5000" max="200000" step="1000" style="width:100%">
+      <label class="f">Type</label><div class="chips" id="fType"></div>
+      <label class="f">Bedrooms</label><div class="chips" id="fBhk"></div>
+      <label class="f">Furnishing</label><div class="chips" id="fFurn"></div>
+      <label class="f">Who can rent</label><div class="chips" id="fTenant"></div>
+      <label class="f" for="fArea">Area</label><select id="fArea"></select>
+      <label class="f" for="fDays">Posted in the last</label><select id="fDays"><option value="3">3 days</option><option value="7">7 days</option><option value="14" selected>14 days</option><option value="60">60 days</option></select>
+      <label class="row small" style="margin-top:10px"><input type="checkbox" id="fOwner"> Owner posts only (no broker)</label>
+      <label class="f" for="sort">Sort</label><select id="sort"><option value="new">Newest first</option><option value="cheap">Cheapest first</option><option value="value">Best value vs area</option></select>
+      <div class="row" style="margin-top:12px"><button class="btn" id="saveSearch">Alert me on this search</button></div>
+      <p class="small muted" id="alertNote"></p>
+    </div></aside>
+    <div>
+      <div class="row" style="justify-content:space-between;margin-bottom:8px"><h2 id="countTitle">Listings</h2><span class="small muted" id="dupNote"></span></div>
+      <div id="list"></div>
+    </div>
+    <div class="mapcol"><div id="map" role="region" aria-label="Map of listings"></div><p class="mapnote">Pins sit at the area's centre, not the exact address. Map © OpenStreetMap contributors.</p></div>
+  </div>
+</section>
+
+<section id="v-areas" hidden>
+  <div class="card"><h2>What rent looks like, area by area</h2><p class="small muted">Median monthly rent of the unique posts in view (reposts counted once). Use it to judge whether a post is fair.</p><div class="scroll"><table id="areaTable"></table></div></div>
+  <div class="card" style="margin-top:14px"><h3>Is this rent fair?</h3>
+    <div class="grid g4" style="gap:8px">
+      <div><label class="f" for="fcArea">Area</label><select id="fcArea"></select></div>
+      <div><label class="f" for="fcBhk">Bedrooms</label><select id="fcBhk"><option value="1">1 BHK</option><option value="2" selected>2 BHK</option><option value="3">3 BHK</option></select></div>
+      <div><label class="f" for="fcRent">Rent asked (₹)</label><input type="number" id="fcRent" value="30000" step="500"></div>
+      <div style="align-self:end"><button class="btn primary" id="fcGo">Check</button></div>
+    </div>
+    <p id="fcOut" style="margin-top:10px"></p>
+  </div>
+</section>
+
+<section id="v-short" hidden>
+  <div class="card"><h2>Shortlist</h2><p class="small muted">Star posts in Search to keep them here. Pick up to three to compare side by side.</p><div id="shortList"></div></div>
+  <div class="card" style="margin-top:14px"><h3>Compare</h3><div class="scroll"><table class="cmp" id="cmp"></table></div></div>
+</section>
+
+<section id="v-add" hidden>
+  <div class="grid g2">
+    <div class="card">
+      <h2>Paste posts</h2>
+      <p class="small muted">Copy rental posts from a Facebook group, WhatsApp or Reddit and paste them here, separated by a blank line. Rent Radar pulls out the rent, deposit, bedrooms, area, furnishing and who can rent, hides phone numbers, and spots reposts. "Looking for a flat" posts are skipped.</p>
+      <textarea id="pasteBox" style="min-height:200px" placeholder="2BHK available in HSR Layout. Rent 32k + maintenance 2500. Deposit 2 lakh. Semi furnished. Family preferred. No brokerage."></textarea>
+      <div class="row" style="margin-top:10px"><button class="btn" id="preview">Preview</button><button class="btn primary" id="addBtn" disabled>Add to this city</button></div>
+      <div id="previewOut"></div>
+    </div>
+    <div class="grid" style="align-content:start">
+      <div class="card"><h3>Load posts fetched from Reddit</h3><p class="small muted">Run <code>tools/fetch_reddit.py</code> on your computer (it uses Reddit's official API, read-only) and load the <code>rent-posts.json</code> it writes.</p><input type="file" id="fileIn" accept=".json"><p class="small muted" id="fileNote"></p></div>
+      <div class="card"><h3>Where posts come from</h3><ul class="small"><li><b>Reddit</b>: the official API, through the script above.</li><li><b>Facebook groups and WhatsApp</b>: paste them in. Facebook doesn't allow automated collection, so Rent Radar never scrapes it.</li><li>Nothing you add leaves this browser.</li></ul><div class="row"><button class="btn" id="clearMine">Remove posts I added</button></div></div>
+    </div>
+  </div>
+</section>
+</main>
+<footer class="app"><div class="wrap">Rent Radar by <a href="https://vectoromega99.github.io">Supratim Pal</a>, built with Claude. Open source on <a href="https://github.com/VectorOmega99/rent-radar">GitHub</a>. Inspired by broker-free aggregators such as FlatDhundo; not affiliated with any of them.</div></footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="cities.js"></script>
+<script src="postparser.js"></script>
+<script src="sample.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
